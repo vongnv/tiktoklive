@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>TikTok Live Overlay</title>
+  <!--
+    Overlay nền trong suốt, khung dọc 9:16.
+    Mọi kích thước bên dưới tính theo khung 1080x1920 px. Khung tự co giãn cho vừa cửa sổ,
+    luôn giữ đúng tỉ lệ 9:16 và nằm giữa màn hình (cửa sổ ngang thì hai bên để trống).
+    Tuỳ chọn trên URL:
+      ?only=chat,alert,goal,top   -> chỉ hiện những khối được liệt kê
+      ?chat=8                     -> số bình luận tối đa hiển thị
+      ?sound=0                    -> tắt âm thanh khi có quà/follow
+      ?preview=1                  -> xem thử trên trình duyệt: hiện viền khung 9:16 trên nền tối
+                                     (không dùng cho OBS / LIVE Studio)
+  -->
+  <style>
+    html, body { margin:0; background:transparent; overflow:hidden; width:100vw; height:100vh;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color:#fff; }
+    .shadow { text-shadow: 0 2px 6px rgba(0,0,0,.8); }
+
+    /* Khung 9:16 cố định 1080x1920; script bên dưới scale cho vừa cửa sổ */
+    #stage { position:absolute; left:0; top:0; width:1080px; height:1920px; overflow:hidden; transform-origin:0 0; }
+
+    /* Chế độ xem thử (?preview=1): nền tối + ô caro để thấy rõ khung dọc */
+    body.preview { background:#0b0d11; }
+    body.preview #stage { border-radius:48px; box-shadow:0 0 0 4px #2a2f3a;
+      background:repeating-conic-gradient(#262a33 0 25%, #1c1f26 0 50%) 0 0 / 80px 80px; }
+
+    /* Thanh mục tiêu like */
+    #goal { position:absolute; top:58px; left:54px; right:54px; }
+    #goal .label { display:flex; justify-content:space-between; font-weight:700; font-size:35px; margin-bottom:19px; }
+    #goal .bar { height:46px; border-radius:38px; background:rgba(0,0,0,.45); overflow:hidden; border:2px solid rgba(255,255,255,.3); }
+    #goal .fill { height:100%; width:0; background:linear-gradient(90deg,#25f4ee,#fe2c55); transition:width .6s ease; }
+
+    /* Top tặng quà */
+    #top { position:absolute; top:230px; right:32px; width:367px; background:rgba(0,0,0,.45); border-radius:22px; padding:17px 22px; }
+    #top h3 { margin:0 0 11px; font-size:30px; }
+    #top .r { display:flex; align-items:center; gap:16px; font-size:28px; margin:9px 0; }
+    #top img { width:49px; height:49px; border-radius:50%; object-fit:cover; background:#444; }
+    #top .n { flex:1; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+
+    /* Khung bình luận */
+    #chat { position:absolute; left:32px; bottom:422px; width:670px; display:flex; flex-direction:column; gap:11px; }
+    .msg { display:flex; gap:17px; align-items:flex-start; background:rgba(0,0,0,.45); border-radius:22px; padding:15px 22px;
+      font-size:32px; animation: slideIn .35s ease-out; }
+    .msg img { width:54px; height:54px; border-radius:50%; object-fit:cover; flex-shrink:0; background:#444; }
+    .msg b { color:#25f4ee; margin-right:11px; }
+    @keyframes slideIn { from { opacity:0; transform:translateX(-30px); } to { opacity:1; transform:none; } }
+
+    /* Thông báo quà / follow */
+    #alert { position:absolute; top:576px; left:0; right:0; display:flex; justify-content:center; pointer-events:none; }
+    .alert { text-align:center; padding:32px 54px; border-radius:32px; background:rgba(0,0,0,.6); border:3px solid #fe2c55;
+      animation: pop .5s cubic-bezier(.2,1.6,.4,1), fadeOut .5s ease-in 3.5s forwards; min-width:540px; }
+    .alert.follow { border-color:#25f4ee; }
+    .alert img.gift { width:194px; height:194px; object-fit:contain; animation: bounce 1s ease-in-out infinite alternate; }
+    .alert .big { font-size:65px; font-weight:800; }
+    .alert .who { font-size:45px; font-weight:700; margin-top:11px; }
+    .alert .what { font-size:37px; opacity:.9; }
+    @keyframes pop { from { transform:scale(.3); opacity:0; } to { transform:scale(1); opacity:1; } }
+    @keyframes fadeOut { to { opacity:0; transform:translateY(-20px); } }
+    @keyframes bounce { from { transform:translateY(0) rotate(-4deg); } to { transform:translateY(-12px) rotate(4deg); } }
+
+    /* Tim bay */
+    .heart { position:absolute; bottom:154px; right:86px; font-size:65px; animation: floatUp 2.4s ease-out forwards; pointer-events:none; }
+    @keyframes floatUp { to { transform: translate(var(--dx), -1056px) scale(1.4); opacity:0; } }
+
+    .hidden { display:none !important; }
+  </style>
+</head>
+<body class="shadow">
+  <div id="stage">
+    <div id="goal"><div class="label"><span>❤️ Mục tiêu like</span><span id="goalText">0 / 1.000</span></div><div class="bar"><div class="fill" id="goalFill"></div></div></div>
+    <div id="top"><h3>🏆 Top tặng quà</h3><div id="topList"></div></div>
+    <div id="chat"></div>
+    <div id="alert"></div>
+  </div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script>
+    const params = new URLSearchParams(location.search);
+    const only = params.get('only')?.split(',');
+    if (only) ['chat', 'alert', 'goal', 'top'].forEach((id) => !only.includes(id) && document.getElementById(id).classList.add('hidden'));
+    const MAX_CHAT = Number(params.get('chat')) || 6;
+    const SOUND = params.get('sound') !== '0';
+    const PREVIEW = params.get('preview') === '1';
+
+    // Giữ khung 1080x1920 đúng tỉ lệ 9:16, co giãn vừa cửa sổ và căn giữa
+    const STAGE_W = 1080, STAGE_H = 1920;
+    const stage = document.getElementById('stage');
+    if (PREVIEW) document.body.classList.add('preview');
+    function fitStage() {
+      const pad = PREVIEW ? 24 : 0;
+      const s = Math.max(0.01, Math.min((innerWidth - pad * 2) / STAGE_W, (innerHeight - pad * 2) / STAGE_H));
+      const x = (innerWidth - STAGE_W * s) / 2, y = (innerHeight - STAGE_H * s) / 2;
+      stage.style.transform = `translate(${x}px, ${y}px) scale(${s})`;
+    }
+    addEventListener('resize', fitStage);
+    fitStage();
+
+    const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const fmt = (n) => Number(n || 0).toLocaleString('vi-VN');
+    const avatar = (u) => (u.avatar ? `<img src="${esc(u.avatar)}" onerror="this.style.visibility='hidden'">` : '<img>');
+
+    // Âm thanh "ting" đơn giản, không cần file mp3
+    let audioCtx;
+    function ding(freq = 880) {
+      if (!SOUND) return;
+      try {
+        audioCtx ||= new (window.AudioContext || window.webkitAudioContext)();
+        const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+        o.frequency.value = freq; o.type = 'triangle';
+        g.gain.setValueAtTime(0.25, audioCtx.currentTime);
+        g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.6);
+        o.connect(g).connect(audioCtx.destination); o.start(); o.stop(audioCtx.currentTime + 0.6);
+      } catch {}
+    }
+
+    // Hàng đợi thông báo: mỗi thông báo hiện 4 giây, lần lượt
+    const queue = []; let showing = false;
+    function enqueue(html, cls, freq) { queue.push({ html, cls, freq }); if (!showing) next(); }
+    function next() {
+      const item = queue.shift();
+      if (!item) { showing = false; return; }
+      showing = true;
+      const box = document.getElementById('alert');
+      box.innerHTML = `<div class="alert ${item.cls}">${item.html}</div>`;
+      ding(item.freq);
+      setTimeout(() => { box.innerHTML = ''; next(); }, 4000);
+    }
+
+    function addChat(e) {
+      const chat = document.getElementById('chat');
+      const div = document.createElement('div');
+      div.className = 'msg';
+      div.innerHTML = `${avatar(e.user)}<div><b>${esc(e.user.name)}</b>${esc(e.comment)}</div>`;
+      chat.appendChild(div);
+      while (chat.children.length > MAX_CHAT) chat.firstChild.remove();
+    }
+
+    function hearts(n) {
+      for (let i = 0; i < Math.min(n, 8); i++) {
+        setTimeout(() => {
+          const h = document.createElement('div');
+          h.className = 'heart';
+          h.textContent = ['❤️', '💖', '💗', '💕'][i % 4];
+          h.style.setProperty('--dx', (Math.random() * 324 - 162) + 'px');
+          stage.appendChild(h);
+          setTimeout(() => h.remove(), 2500);
+        }, i * 120);
+      }
+    }
+
+    const socket = io();
+    socket.on('live-event', (e) => {
+      if (e.type === 'chat') addChat(e);
+      if (e.type === 'like') hearts(Math.ceil(e.count / 5));
+      if (e.type === 'gift') {
+        const img = e.gift.image ? `<img class="gift" src="${esc(e.gift.image)}">` : '<div class="big">🎁</div>';
+        enqueue(`${img}<div class="who">${esc(e.user.name)}</div><div class="what">đã tặng ${esc(e.gift.name)} x${e.gift.count}</div>`, 'gift', 990);
+      }
+      if (e.type === 'follow') enqueue(`<div class="big">➕ Follow mới</div><div class="who">${esc(e.user.name)}</div><div class="what">Cảm ơn bạn đã follow!</div>`, 'follow', 660);
+      if (e.type === 'share') enqueue(`<div class="big">🔗 Chia sẻ</div><div class="who">${esc(e.user.name)}</div><div class="what">đã chia sẻ phiên live</div>`, 'follow', 520);
+    });
+
+    socket.on('state', (s) => {
+      const pct = Math.min(100, (s.totalLikes / s.likeGoal) * 100);
+      document.getElementById('goalFill').style.width = pct + '%';
+      document.getElementById('goalText').textContent = `${fmt(s.totalLikes)} / ${fmt(s.likeGoal)}`;
+      document.getElementById('topList').innerHTML = s.topGifters.length
+        ? s.topGifters.map((g, i) => `<div class="r"><span>${['🥇','🥈','🥉','4','5'][i]}</span>${avatar(g)}<span class="n">${esc(g.name)}</span><span>${fmt(g.diamonds)}💎</span></div>`).join('')
+        : '<div class="r" style="opacity:.7">Chưa có quà nào</div>';
+    });
+  </script>
+</body>
+</html>
