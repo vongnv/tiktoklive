@@ -21,7 +21,7 @@ Overlay gồm: khung bình luận, thông báo khi có quà hoặc follow (kèm 
    node -v
    npm -v
    ```
-   Nếu thấy số phiên bản (ví dụ `v22.x.x`) là cài thành công. Cần Node **18 trở lên**.
+   Nếu thấy số phiên bản (ví dụ `v22.x.x`) là cài thành công. Cần Node **20 trở lên** (bản cũ hơn sẽ báo lỗi `Invalid regular expression flags` khi chạy).
 
 > Nên cài thêm **VS Code** (https://code.visualstudio.com) để mở và sửa code cho dễ.
 
